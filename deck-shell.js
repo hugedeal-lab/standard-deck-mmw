@@ -357,6 +357,37 @@ function rerenderAll() {
 // PPTX EXPORT [v6.0.8: _pptxGradient support]
 // ============================================================
 
+var PPTX_MIME = 'application/vnd.openxmlformats-officedocument.presentationml.presentation';
+
+// Artifact hosts can render the deck in a sandboxed iframe whose sandbox lacks
+// allow-downloads (WPP Open, from late Nov 2026: "allow-scripts allow-same-origin
+// allow-forms"). Chrome silently drops any download started inside such a frame
+// -- the export completes and toasts success, but no file arrives. When the
+// frame is same-origin with its parent (allow-same-origin), start the download
+// from the parent document instead, which is not sandboxed. If the host adds
+// allow-downloads, frameBlocksDownloads() returns false and this is a no-op.
+function frameBlocksDownloads() {
+  try {
+    var fe = window.frameElement;          // null at top level or cross-origin
+    if (!fe || !fe.hasAttribute || !fe.hasAttribute('sandbox')) return false;
+    return (fe.getAttribute('sandbox') || '').split(/\s+/).indexOf('allow-downloads') === -1;
+  } catch (e) { return false; }
+}
+
+function saveBlob(blob, fileName) {
+  var w = window;
+  if (frameBlocksDownloads()) {
+    try { if (window.parent.document.body) w = window.parent; }
+    catch (e) { console.warn('[deck-shell] Frame cannot download and parent is not reachable; download may be blocked.'); }
+  }
+  var doc = w.document;
+  var url = w.URL.createObjectURL(blob);
+  var a = doc.createElement('a');
+  a.href = url; a.download = fileName; a.style.display = 'none';
+  doc.body.appendChild(a); a.click(); doc.body.removeChild(a);
+  setTimeout(function () { w.URL.revokeObjectURL(url); }, 2000);
+}
+
 async function exportPPTX() {
 var downloadBtn = document.querySelector('.sd-download-btn');
 if (typeof PptxGenJS === 'undefined' && typeof pptxgen === 'undefined') {
@@ -466,7 +497,11 @@ try {
   };
   if (typeof JSZip === 'undefined') {
     console.warn('[SD] JSZip unavailable - exporting without the kerning fix.');
-    pptx.writeFile({ fileName: fileName }).then(function () { finish('PPTX downloaded!'); })
+    // Not pptx.writeFile(): it clicks a download link inside this frame, which
+    // a sandbox without allow-downloads drops. Route through saveBlob instead.
+    pptx.write({ outputType: 'blob' }).then(function (blob) {
+      saveBlob(blob, fileName); finish('PPTX downloaded!');
+    })
       .catch(function (err) {
         if (downloadBtn) { downloadBtn.disabled = false; downloadBtn.textContent = '\u2B07 Download'; }
         showToast('Export failed: ' + err.message, 'bad'); console.error('[SD] Export error:', err);
@@ -499,12 +534,7 @@ try {
       return zip.generateAsync({ type: 'arraybuffer', compression: 'DEFLATE' });
     });
   }).then(function (buf) {
-    var out = new Blob([buf], { type: 'application/vnd.openxmlformats-officedocument.presentationml.presentation' });
-    var url = URL.createObjectURL(out);
-    var a = document.createElement('a');
-    a.href = url; a.download = fileName;
-    document.body.appendChild(a); a.click(); document.body.removeChild(a);
-    setTimeout(function () { URL.revokeObjectURL(url); }, 2000);
+    saveBlob(new Blob([buf], { type: PPTX_MIME }), fileName);
     finish('PPTX downloaded!');
   }).catch(function (err) {
     if (downloadBtn) { downloadBtn.disabled = false; downloadBtn.textContent = '\u2B07 Download'; }
